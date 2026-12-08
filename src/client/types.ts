@@ -4,7 +4,7 @@ export type GameScreen = 'menu' | 'playing' | 'paused' | 'won';
 
 export type LoopPhase = 'idle' | 'recording' | 'replaying';
 
-export type AnimState = 'idle' | 'walk' | 'run' | 'interact' | 'victory';
+export type AnimState = 'idle' | 'walk' | 'run' | 'jump' | 'interact' | 'victory';
 
 export type Vec3 = {
   x: number;
@@ -55,6 +55,7 @@ export type BridgeDef = {
 export type RecordedFrame = {
   t: number;
   x: number;
+  y: number;
   z: number;
   rotY: number;
   anim: AnimState;

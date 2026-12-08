@@ -18,6 +18,7 @@ export type DecrementResponse = {
 };
 
 export type ScoreSubmissionRequest = {
+  runId: string;
   timeMs: number;
   attempts: number;
   echoCount: number;
@@ -42,6 +43,7 @@ export type LeaderboardEntry = {
   rank: number;
   username: string;
   score: number;
+  bestTimeMs: number | null;
 };
 
 export type LeaderboardResponse = {

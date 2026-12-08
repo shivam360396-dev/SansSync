@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { redis, reddit } from '@devvit/web/server';
+import { context, redis, reddit } from '@devvit/web/server';
 import type {
   DailyChallengeResponse,
   LeaderboardEntry,
@@ -66,13 +66,18 @@ export const score = new Hono();
 score.post('/submit', async (c) => {
   try {
     const username = await reddit.getCurrentUsername();
-    if (!username) {
-      return c.json({ status: 'error', message: 'Unauthenticated user' }, 401);
+    const userId = context.userId;
+    const playerIdentity = username ?? userId;
+    if (!playerIdentity) {
+      return c.json({ status: 'error', message: 'Unauthenticated Reddit user' }, 401);
     }
 
     const body = (await c.req.json()) as Partial<ScoreSubmissionRequest>;
-    const { timeMs, attempts, echoCount, isDaily, challengeDate } = body;
+    const { runId, timeMs, attempts, echoCount, isDaily, challengeDate } = body;
 
+    if (typeof runId !== 'string' || runId.trim().length < 6 || runId.length > 80) {
+      return c.json({ status: 'error', message: 'Invalid run identifier' }, 400);
+    }
     if (
       typeof timeMs !== 'number' ||
       !Number.isFinite(timeMs) ||
@@ -103,9 +108,12 @@ score.post('/submit', async (c) => {
       return c.json({ status: 'error', message: 'Stale challenge date' }, 400);
     }
 
+    const runLockKey = `run:${playerIdentity}:${runId}`;
+    const alreadyProcessed = await redis.get(runLockKey);
+
     const computedScore = calculateAuthoritativeScore(timeMs, attempts, echoCount);
 
-    const playerKey = `player:${username}`;
+    const playerKey = `player:${playerIdentity}`;
     const dailyKey = `leaderboard:daily:${today}`;
     const globalKey = 'leaderboard:global';
     const weeklyKey = `leaderboard:weekly:${weekString()}`;
@@ -118,11 +126,25 @@ score.post('/submit', async (c) => {
     const streak = existing?.streak ? parseInt(existing.streak, 10) : 0;
     const totalCompleted = existing?.totalCompleted ? parseInt(existing.totalCompleted, 10) : 0;
 
+    if (alreadyProcessed) {
+      return c.json<ScoreSubmissionResponse>({
+        status: 'ok',
+        player: playerIdentity,
+        score: computedScore,
+        newBestScore: bestScore,
+        newBestTime: bestTime === Number.MAX_SAFE_INTEGER ? timeMs : bestTime,
+        totalGames,
+        streak,
+        totalCompleted,
+        message: 'Run score already recorded.',
+      });
+    }
+
     if (isDaily && lastDaily === today) {
       return c.json<ScoreSubmissionResponse>(
         {
           status: 'ok',
-          player: username,
+          player: playerIdentity,
           score: computedScore,
           newBestScore: bestScore,
           newBestTime: bestTime === Number.MAX_SAFE_INTEGER ? timeMs : bestTime,
@@ -153,28 +175,35 @@ score.post('/submit', async (c) => {
       updatedLastDaily = today;
     }
 
-    await redis.hSet(playerKey, {
-      username,
-      bestScore: newBestScore.toString(),
-      bestTime: newBestTime.toString(),
-      totalCompleted: (totalCompleted + 1).toString(),
-      streak: newStreak.toString(),
-      lastDailyDate: updatedLastDaily,
-      totalGames: (totalGames + 1).toString(),
-    });
+    await Promise.all([
+      redis.set(runLockKey, '1', { expiration: new Date(Date.now() + 86400000) }),
+      redis.hSet(playerKey, {
+        username: playerIdentity,
+        userId: userId ?? '',
+        bestScore: newBestScore.toString(),
+        bestTime: newBestTime.toString(),
+        totalCompleted: (totalCompleted + 1).toString(),
+        streak: newStreak.toString(),
+        lastDailyDate: updatedLastDaily,
+        totalGames: (totalGames + 1).toString(),
+        updatedAt: new Date().toISOString(),
+      }),
+    ]);
 
     const leaderboardUpdates: Promise<number>[] = [
-      redis.zAdd(globalKey, { member: username, score: newBestScore }),
-      redis.zAdd(weeklyKey, { member: username, score: Math.max(computedScore, bestScore) }),
+      redis.zAdd(globalKey, { member: playerIdentity, score: newBestScore }),
+      redis.zAdd(weeklyKey, { member: playerIdentity, score: Math.max(computedScore, bestScore) }),
     ];
     if (isDaily) {
-      leaderboardUpdates.push(redis.zAdd(dailyKey, { member: username, score: computedScore }));
+      leaderboardUpdates.push(
+        redis.zAdd(dailyKey, { member: playerIdentity, score: computedScore })
+      );
     }
     await Promise.all(leaderboardUpdates);
 
     const response: ScoreSubmissionResponse = {
       status: 'ok',
-      player: username,
+      player: playerIdentity,
       score: computedScore,
       newBestScore,
       newBestTime,
@@ -192,7 +221,8 @@ score.post('/submit', async (c) => {
 score.get('/stats', async (c) => {
   try {
     const username = await reddit.getCurrentUsername();
-    if (!username) {
+    const playerIdentity = username ?? context.userId;
+    if (!playerIdentity) {
       return c.json<PlayerStatsResponse>({
         username: null,
         bestScore: 0,
@@ -204,10 +234,10 @@ score.get('/stats', async (c) => {
       });
     }
 
-    const existing = await redis.hGetAll(`player:${username}`);
+    const existing = await redis.hGetAll(`player:${playerIdentity}`);
     const bestTimeRaw = existing?.bestTime ? parseInt(existing.bestTime, 10) : NaN;
     return c.json<PlayerStatsResponse>({
-      username,
+      username: playerIdentity,
       bestScore: existing?.bestScore ? parseInt(existing.bestScore, 10) : 0,
       bestTimeMs: Number.isFinite(bestTimeRaw) && bestTimeRaw < Number.MAX_SAFE_INTEGER ? bestTimeRaw : null,
       totalCompleted: existing?.totalCompleted ? parseInt(existing.totalCompleted, 10) : 0,
@@ -240,19 +270,29 @@ async function fetchLeaderboard(
     reddit.getCurrentUsername(),
   ]);
 
-  const entries: LeaderboardEntry[] = items.map((item, idx) => ({
-    rank: offset + idx + 1,
-    username: item.member,
-    score: item.score,
-  }));
+  const playerIdentity = username ?? context.userId;
+
+  const playerHashes = await Promise.all(
+    items.map((item) => redis.hGetAll(`player:${item.member}`).catch(() => ({} as Record<string, string>)))
+  );
+
+  const entries: LeaderboardEntry[] = items.map((item, idx) => {
+    const rawTime = playerHashes[idx]?.bestTime ? parseInt(playerHashes[idx]!.bestTime!, 10) : NaN;
+    return {
+      rank: offset + idx + 1,
+      username: item.member,
+      score: item.score,
+      bestTimeMs: Number.isFinite(rawTime) && rawTime < Number.MAX_SAFE_INTEGER ? rawTime : null,
+    };
+  });
 
   let currentPlayerRank: number | null = null;
   let currentPlayerScore: number | null = null;
 
-  if (username) {
+  if (playerIdentity) {
     const [ascRank, playerScore] = await Promise.all([
-      redis.zRank(setKey, username),
-      redis.zScore(setKey, username),
+      redis.zRank(setKey, playerIdentity),
+      redis.zScore(setKey, playerIdentity),
     ]);
     if (ascRank !== undefined && total > 0) {
       currentPlayerRank = total - ascRank;

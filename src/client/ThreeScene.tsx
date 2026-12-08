@@ -27,6 +27,7 @@ export type JoystickInput = {
   x: number;
   y: number;
   run: boolean;
+  jump: boolean;
 };
 
 export type HudSnapshot = {
@@ -42,12 +43,14 @@ export type HudSnapshot = {
   gate2Open: boolean;
   elapsedMs: number;
   echoCount: number;
+  projectedScore: number;
 };
 
 type Props = {
   screen: GameScreen;
   reducedMotion: boolean;
   runId: number;
+  attempts: number;
   joystickRef: React.RefObject<JoystickInput>;
   recordTriggerRef: React.MutableRefObject<(() => void) | null>;
   resetCheckpointTriggerRef: React.MutableRefObject<(() => void) | null>;
@@ -72,6 +75,7 @@ type SimulationProps = {
   screen: GameScreen;
   reducedMotion: boolean;
   runId: number;
+  attempts: number;
   joystickRef: React.RefObject<JoystickInput>;
   recordTriggerRef: React.MutableRefObject<(() => void) | null>;
   resetCheckpointTriggerRef: React.MutableRefObject<(() => void) | null>;
@@ -82,6 +86,7 @@ type SimulationProps = {
 const GameSimulation: React.FC<SimulationProps> = ({
   screen,
   reducedMotion,
+  attempts,
   joystickRef,
   recordTriggerRef,
   resetCheckpointTriggerRef,
@@ -109,7 +114,7 @@ const GameSimulation: React.FC<SimulationProps> = ({
   });
 
   const keysRef = useRef<Record<string, boolean>>({});
-  const velocityRef = useRef({ vx: 0, vz: 0 });
+  const velocityRef = useRef({ vx: 0, vy: 0, vz: 0 });
   const loopPhaseRef = useRef<LoopPhase>('idle');
   const recordedFramesRef = useRef<RecordedFrame[]>([]);
   const recordStartAnchorRef = useRef({ x: PLAYER_SPAWN.x, y: 0, z: PLAYER_SPAWN.z });
@@ -164,10 +169,12 @@ const GameSimulation: React.FC<SimulationProps> = ({
 
     // Reset player to where recording started so Echo can assist from there
     playerRef.current.x = anchor.x;
+    playerRef.current.y = 0;
     playerRef.current.z = anchor.z;
-    velocityRef.current = { vx: 0, vz: 0 };
+    velocityRef.current = { vx: 0, vy: 0, vz: 0 };
 
     echoRef.current.x = frames[0]!.x;
+    echoRef.current.y = frames[0]!.y;
     echoRef.current.z = frames[0]!.z;
     echoRef.current.rotY = frames[0]!.rotY;
     echoRef.current.anim = frames[0]!.anim;
@@ -189,7 +196,7 @@ const GameSimulation: React.FC<SimulationProps> = ({
       const p = playerRef.current;
       recordStartAnchorRef.current = { x: p.x, y: 0, z: p.z };
       recordedFramesRef.current = [
-        { t: 0, x: p.x, z: p.z, rotY: p.rotY, anim: p.anim },
+        { t: 0, x: p.x, y: p.y, z: p.z, rotY: p.rotY, anim: p.anim },
       ];
       recordElapsedRef.current = 0;
       sampleAccumRef.current = 0;
@@ -202,8 +209,9 @@ const GameSimulation: React.FC<SimulationProps> = ({
     if (screen !== 'playing' || wonRef.current) return;
     const anchor = recordStartAnchorRef.current;
     playerRef.current.x = anchor.x;
+    playerRef.current.y = 0;
     playerRef.current.z = anchor.z;
-    velocityRef.current = { vx: 0, vz: 0 };
+    velocityRef.current = { vx: 0, vy: 0, vz: 0 };
     if (echoPlaybackRef.current) {
       echoTimeRef.current = 0;
       loopPhaseRef.current = 'replaying';
@@ -305,10 +313,26 @@ const GameSimulation: React.FC<SimulationProps> = ({
       velocityRef.current.vx += (targetVx - velocityRef.current.vx) * Math.min(1, dt * accel);
       velocityRef.current.vz += (targetVz - velocityRef.current.vz) * Math.min(1, dt * accel);
 
+      // Gravity & Jumping
+      const isGrounded = playerRef.current.y <= 0.001;
+      if ((k.Space || joy?.jump) && isGrounded) {
+        velocityRef.current.vy = 8.2;
+        playerRef.current.y = 0.01;
+        if (joy) joy.jump = false;
+      }
+      if (!isGrounded || velocityRef.current.vy > 0) {
+        velocityRef.current.vy -= 22 * dt;
+        playerRef.current.y += velocityRef.current.vy * dt;
+        if (playerRef.current.y <= 0) {
+          playerRef.current.y = 0;
+          velocityRef.current.vy = 0;
+        }
+      }
+
       const speed = Math.hypot(velocityRef.current.vx, velocityRef.current.vz);
       if (speed > 0.08) {
         const nextPos = movePlayerWithCollision(
-          { x: playerRef.current.x, y: 0, z: playerRef.current.z },
+          { x: playerRef.current.x, y: playerRef.current.y, z: playerRef.current.z },
           velocityRef.current.vx * dt,
           velocityRef.current.vz * dt,
           STATIC_COLLIDERS,
@@ -318,10 +342,14 @@ const GameSimulation: React.FC<SimulationProps> = ({
         playerRef.current.x = nextPos.x;
         playerRef.current.z = nextPos.z;
         playerRef.current.rotY = Math.atan2(velocityRef.current.vx, velocityRef.current.vz);
-        playerRef.current.anim = isRunning && speed > 5.8 ? 'run' : 'walk';
-        soundManager.playFootstep(isRunning && speed > 5.8);
+        if (playerRef.current.y > 0.05) {
+          playerRef.current.anim = 'jump';
+        } else {
+          playerRef.current.anim = isRunning && speed > 5.8 ? 'run' : 'walk';
+          soundManager.playFootstep(isRunning && speed > 5.8);
+        }
       } else {
-        playerRef.current.anim = 'idle';
+        playerRef.current.anim = playerRef.current.y > 0.05 ? 'jump' : 'idle';
       }
 
       // 2. Recording sampling
@@ -333,6 +361,7 @@ const GameSimulation: React.FC<SimulationProps> = ({
           recordedFramesRef.current.push({
             t: recordElapsedRef.current,
             x: playerRef.current.x,
+            y: playerRef.current.y,
             z: playerRef.current.z,
             rotY: playerRef.current.rotY,
             anim: playerRef.current.anim,
@@ -359,6 +388,7 @@ const GameSimulation: React.FC<SimulationProps> = ({
           // Linger at final recorded pose
           const last = frames[frames.length - 1]!;
           echoRef.current.x = last.x;
+          echoRef.current.y = last.y;
           echoRef.current.z = last.z;
           echoRef.current.rotY = last.rotY;
           echoRef.current.anim = 'idle';
@@ -375,6 +405,7 @@ const GameSimulation: React.FC<SimulationProps> = ({
           const alpha = Math.max(0, Math.min(1, (t - f0.t) / span));
 
           echoRef.current.x = f0.x + (f1.x - f0.x) * alpha;
+          echoRef.current.y = f0.y + (f1.y - f0.y) * alpha;
           echoRef.current.z = f0.z + (f1.z - f0.z) * alpha;
           echoRef.current.rotY = f1.rotY;
           echoRef.current.anim = f0.anim;
@@ -496,6 +527,17 @@ const GameSimulation: React.FC<SimulationProps> = ({
         const echoRem = pb
           ? Math.max(0, pb.duration + pb.lingerDuration - echoTimeRef.current)
           : 0;
+        const sec = elapsedMsRef.current / 1000;
+        const projectedScore = Math.max(
+          500,
+          Math.min(
+            10000,
+            10000 -
+              Math.floor(sec * 25) -
+              Math.max(0, attempts - 1) * 350 -
+              Math.max(0, echoCountRef.current - 2) * 150
+          )
+        );
         onHudUpdate({
           loopPhase: loopPhaseRef.current,
           recordElapsed: recordElapsedRef.current,
@@ -509,20 +551,33 @@ const GameSimulation: React.FC<SimulationProps> = ({
           gate2Open: nextGates.has('gate2'),
           elapsedMs: elapsedMsRef.current,
           echoCount: echoCountRef.current,
+          projectedScore,
         });
       }
     }
 
-    // 7. Smooth Third-Person Follow Camera (active on menu & playing)
+    // 7. Smooth Third-Person Follow Camera with anti-wall-clipping
     const targetX = Math.max(
       LEVEL_BOUNDS.minX + 3,
       Math.min(LEVEL_BOUNDS.maxX - 3, playerRef.current.x)
     );
     const targetZ = playerRef.current.z;
 
-    const desiredCamX = targetX * 0.85;
-    const desiredCamY = screen === 'menu' ? 6.5 : 5.4;
-    const desiredCamZ = targetZ + (screen === 'menu' ? 10.5 : 7.8);
+    const desiredCamX = Math.max(-10.2, Math.min(10.2, targetX * 0.85));
+    let desiredCamY = screen === 'menu' ? 6.5 : 5.4 + playerRef.current.y * 0.45;
+    let desiredCamZ = targetZ + (screen === 'menu' ? 10.5 : 7.8);
+
+    // Prevent camera from sitting behind security walls at Z=4 or Z=-34 when player just crossed
+    if (screen === 'playing') {
+      if (targetZ < 3.5 && desiredCamZ > 3.2) {
+        desiredCamY = 6.6;
+        desiredCamZ = Math.min(desiredCamZ, targetZ + 5.2);
+      }
+      if (targetZ < -34.5 && desiredCamZ > -34.8) {
+        desiredCamY = 6.6;
+        desiredCamZ = Math.min(desiredCamZ, targetZ + 5.2);
+      }
+    }
 
     const camAlpha = reducedMotion ? 0.35 : 1 - Math.exp(-6.5 * dt);
     const cam = state.camera;
@@ -531,7 +586,7 @@ const GameSimulation: React.FC<SimulationProps> = ({
     cam.position.z += (desiredCamZ - cam.position.z) * camAlpha;
 
     const lookTargetX = targetX;
-    const lookTargetY = 1.25;
+    const lookTargetY = 1.25 + playerRef.current.y * 0.5;
     const lookTargetZ = targetZ - 2.6;
     cameraLookRef.current.x += (lookTargetX - cameraLookRef.current.x) * camAlpha;
     cameraLookRef.current.y += (lookTargetY - cameraLookRef.current.y) * camAlpha;

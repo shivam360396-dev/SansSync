@@ -125,19 +125,19 @@ export const MainMenu: React.FC<Props> = ({
               <p>
                 <strong className="text-white">1. Move:</strong> Use <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">WASD</kbd> or{' '}
                 <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">Arrow Keys</kbd>. Hold{' '}
-                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">Shift</kbd> to sprint.
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">Shift</kbd> to sprint and press{' '}
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">Space</kbd> to jump.
               </p>
               <p>
                 <strong className="text-white">2. Record Echo [E]:</strong> Press{' '}
-                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-violet-300">E</kbd> to start recording your path, step onto a pressure plate, then press{' '}
-                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-violet-300">E</kbd> again.
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">E</kbd> to start recording your path, step onto a pressure plate, then press{' '}
+                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">E</kbd> again.
               </p>
               <p>
-                <strong className="text-white">3. Cooperate:</strong> You return to your recording anchor while your translucent violet <span className="text-violet-300 font-semibold">Echo</span> repeats your path and holds switches down for you!
+                <strong className="text-white">3. Cooperate:</strong> You return to your recording anchor while your translucent cyan <span className="text-cyan-300 font-semibold">Echo</span> repeats your path and holds switches down for you!
               </p>
               <p>
-                <strong className="text-white">4. Reset Anchor [R]:</strong> Press{' '}
-                <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200">R</kbd> to return to your last recording point.
+                <strong className="text-white">4. Scoring:</strong> Base 10,000 pts minus time (-25/s), restarts (-350), and extra Echoes (-150 after 2).
               </p>
             </div>
           </div>

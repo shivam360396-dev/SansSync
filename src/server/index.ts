@@ -15,6 +15,7 @@ internal.route('/menu', menu);
 internal.route('/form', forms);
 internal.route('/triggers', triggers);
 
+app.route('/api/score', score);
 app.route('/score', score);
 
 app.route('/internal', internal);

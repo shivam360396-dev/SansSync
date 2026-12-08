@@ -46,6 +46,11 @@ export const GameHud: React.FC<HudProps> = ({
         {/* Status & Controls */}
         <div className="pointer-events-auto flex items-center gap-2">
           <div className="rounded-xl border border-slate-700/80 bg-slate-950/75 backdrop-blur-md px-3 py-2 text-right">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">SCORE</div>
+            <div className="font-mono text-sm font-bold text-cyan-300">{hud.projectedScore}</div>
+          </div>
+
+          <div className="rounded-xl border border-slate-700/80 bg-slate-950/75 backdrop-blur-md px-3 py-2 text-right">
             <div className="text-[10px] uppercase tracking-wider text-slate-400">TIME</div>
             <div className="font-mono text-sm font-bold text-white">{sec}s</div>
           </div>
@@ -77,12 +82,14 @@ export const GameHud: React.FC<HudProps> = ({
               RECORDING {hud.recordElapsed.toFixed(1)}s / {hud.maxRecordSec}s
             </span>
           ) : hud.hasEcho ? (
-            <span className="flex items-center gap-2 text-xs font-bold text-violet-300">
-              <span className="h-2.5 w-2.5 rounded-full bg-violet-400" />
+            <span className="flex items-center gap-2 text-xs font-bold text-cyan-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-cyan-400" />
               ECHO ACTIVE ({hud.echoRemainingSec.toFixed(1)}s)
             </span>
           ) : (
-            <span className="text-xs font-semibold text-slate-300">ECHO READY</span>
+            <span className="text-xs font-semibold text-slate-300">
+              WASD Move • Shift Sprint • Space Jump
+            </span>
           )}
 
           <button
@@ -91,7 +98,7 @@ export const GameHud: React.FC<HudProps> = ({
             className={`px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
               hud.loopPhase === 'recording'
                 ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                : 'bg-violet-600 hover:bg-violet-500 text-white'
+                : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
             }`}
           >
             {hud.loopPhase === 'recording' ? '[E] STOP & SPAWN ECHO' : '[E] RECORD ECHO'}

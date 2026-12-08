@@ -58,34 +58,34 @@ export const PlayerCharacter: React.FC<Props> = ({
     if (isEcho) {
       return {
         suit: new THREE.MeshStandardMaterial({
-          color: '#6d28d9',
-          emissive: '#7c3aed',
-          emissiveIntensity: 0.55,
+          color: '#22d3ee',
+          emissive: '#06b6d4',
+          emissiveIntensity: 0.85,
           transparent: true,
-          opacity: 0.62,
-          roughness: 0.3,
-          metalness: 0.4,
+          opacity: 0.56,
+          roughness: 0.25,
+          metalness: 0.35,
         }),
         armor: new THREE.MeshStandardMaterial({
-          color: '#4c1d95',
-          emissive: '#5b21b6',
-          emissiveIntensity: 0.4,
+          color: '#0891b2',
+          emissive: '#0284c7',
+          emissiveIntensity: 0.65,
           transparent: true,
-          opacity: 0.68,
-          roughness: 0.4,
-          metalness: 0.5,
+          opacity: 0.64,
+          roughness: 0.3,
+          metalness: 0.45,
         }),
         accent: new THREE.MeshStandardMaterial({
-          color: '#d8b4fe',
-          emissive: '#c084fc',
-          emissiveIntensity: 1.8,
+          color: '#cffafe',
+          emissive: '#67e8f9',
+          emissiveIntensity: 2.2,
           transparent: true,
-          opacity: 0.85,
+          opacity: 0.9,
         }),
         aura: new THREE.MeshBasicMaterial({
-          color: '#a855f7',
+          color: '#22d3ee',
           transparent: true,
-          opacity: 0.45,
+          opacity: 0.55,
           side: THREE.DoubleSide,
         }),
       };
@@ -93,25 +93,29 @@ export const PlayerCharacter: React.FC<Props> = ({
 
     return {
       suit: new THREE.MeshStandardMaterial({
-        color: '#162033',
-        roughness: 0.55,
-        metalness: 0.35,
+        color: '#e2e8f0',
+        emissive: '#334155',
+        emissiveIntensity: 0.28,
+        roughness: 0.38,
+        metalness: 0.3,
       }),
       armor: new THREE.MeshStandardMaterial({
-        color: '#0f172a',
-        roughness: 0.35,
-        metalness: 0.6,
+        color: '#94a3b8',
+        emissive: '#1e293b',
+        emissiveIntensity: 0.22,
+        roughness: 0.3,
+        metalness: 0.55,
       }),
       accent: new THREE.MeshStandardMaterial({
         color: '#00f0ff',
-        emissive: '#00d8ff',
-        emissiveIntensity: 1.6,
+        emissive: '#00e5ff',
+        emissiveIntensity: 2.0,
         roughness: 0.2,
       }),
       aura: new THREE.MeshBasicMaterial({
-        color: '#00f0ff',
+        color: '#38bdf8',
         transparent: true,
-        opacity: 0.28,
+        opacity: 0.36,
         side: THREE.DoubleSide,
       }),
     };
@@ -162,6 +166,13 @@ export const PlayerCharacter: React.FC<Props> = ({
       if (rightArmRef.current) rightArmRef.current.rotation.x = -2.6;
       if (leftLegRef.current) leftLegRef.current.rotation.x = 0;
       if (rightLegRef.current) rightLegRef.current.rotation.x = 0;
+    } else if (t.anim === 'jump') {
+      if (leftArmRef.current) leftArmRef.current.rotation.x = -0.85;
+      if (rightArmRef.current) rightArmRef.current.rotation.x = -0.85;
+      if (leftLegRef.current) leftLegRef.current.rotation.x = -0.35;
+      if (rightLegRef.current) rightLegRef.current.rotation.x = 0.25;
+      if (leftShinRef.current) leftShinRef.current.rotation.x = 0.6;
+      if (rightShinRef.current) rightShinRef.current.rotation.x = 0.35;
     } else if (t.anim === 'interact') {
       if (leftArmRef.current) leftArmRef.current.rotation.x = -1.1;
       if (rightArmRef.current) rightArmRef.current.rotation.x = -1.1;
@@ -205,8 +216,13 @@ export const PlayerCharacter: React.FC<Props> = ({
         position={[0, 0.03, 0]}
       />
 
-      {/* Echo subtle point light */}
-      {isEcho && <pointLight color="#a855f7" intensity={1.5} distance={4.5} position={[0, 1.1, 0]} />}
+      {/* Character illumination so Player & Echo always stand out cleanly */}
+      <pointLight
+        color={isEcho ? '#22d3ee' : '#e0f2fe'}
+        intensity={isEcho ? 1.8 : 1.5}
+        distance={5.5}
+        position={[0, 1.35, 0.3]}
+      />
 
       {/* Articulated humanoid hierarchy */}
       <group ref={bodyRef}>

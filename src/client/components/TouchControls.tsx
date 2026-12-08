@@ -84,6 +84,15 @@ export const TouchControls: React.FC<Props> = ({
         <div className="flex gap-2">
           <button
             type="button"
+            onClick={() => {
+              if (joystickRef.current) joystickRef.current.jump = true;
+            }}
+            className="px-3 py-2 rounded-lg text-xs font-bold bg-slate-900/75 text-cyan-200 border border-cyan-400/40"
+          >
+            JUMP
+          </button>
+          <button
+            type="button"
             onClick={toggleSprint}
             className={`px-3 py-2 rounded-lg text-xs font-bold border ${
               sprint

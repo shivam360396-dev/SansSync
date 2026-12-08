@@ -32,7 +32,11 @@ const INITIAL_HUD: HudSnapshot = {
   gate2Open: false,
   elapsedMs: 0,
   echoCount: 0,
+  projectedScore: 10000,
 };
+
+const createRunToken = (): string =>
+  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 export const App: React.FC = () => {
   const [screen, setScreen] = useState<GameScreen>('menu');
@@ -52,15 +56,16 @@ export const App: React.FC = () => {
   const [dailyChallenge, setDailyChallenge] = useState<DailyChallengeResponse | null>(null);
   const [playerStats, setPlayerStats] = useState<PlayerStatsResponse | null>(null);
 
-  const joystickRef = useRef<JoystickInput>({ x: 0, y: 0, run: false });
+  const runTokenRef = useRef<string>(createRunToken());
+  const joystickRef = useRef<JoystickInput>({ x: 0, y: 0, run: false, jump: false });
   const recordTriggerRef = useRef<(() => void) | null>(null);
   const resetCheckpointTriggerRef = useRef<(() => void) | null>(null);
 
   const loadBackendMeta = useCallback(async () => {
     try {
       const [dailyRes, statsRes] = await Promise.all([
-        fetch('/score/challenge/today'),
-        fetch('/score/stats'),
+        fetch('/api/score/challenge/today'),
+        fetch('/api/score/stats'),
       ]);
       if (dailyRes.ok) {
         setDailyChallenge((await dailyRes.json()) as DailyChallengeResponse);
@@ -78,8 +83,8 @@ export const App: React.FC = () => {
     const init = async () => {
       try {
         const [dailyRes, statsRes] = await Promise.all([
-          fetch('/score/challenge/today'),
-          fetch('/score/stats'),
+          fetch('/api/score/challenge/today'),
+          fetch('/api/score/stats'),
         ]);
         if (!active) return;
         if (dailyRes.ok) {
@@ -116,6 +121,7 @@ export const App: React.FC = () => {
     soundManager.playUiClick();
     setIsDaily(dailyMode);
     setAttempts(1);
+    runTokenRef.current = createRunToken();
     setRunId((id) => id + 1);
     setWinStats(null);
     setSubmitResult(null);
@@ -127,6 +133,7 @@ export const App: React.FC = () => {
   const restartLevel = () => {
     soundManager.playUiClick();
     setAttempts((a) => a + 1);
+    runTokenRef.current = createRunToken();
     setRunId((id) => id + 1);
     setWinStats(null);
     setSubmitResult(null);
@@ -146,10 +153,11 @@ export const App: React.FC = () => {
         try {
           const challengeDate =
             dailyChallenge?.date ?? new Date().toISOString().slice(0, 10);
-          const res = await fetch('/score/submit', {
+          const res = await fetch('/api/score/submit', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+              runId: runTokenRef.current,
               timeMs: Math.max(3000, elapsedMs),
               attempts,
               echoCount,
@@ -194,6 +202,7 @@ export const App: React.FC = () => {
           screen={screen}
           reducedMotion={reducedMotion}
           runId={runId}
+          attempts={attempts}
           joystickRef={joystickRef}
           recordTriggerRef={recordTriggerRef}
           resetCheckpointTriggerRef={resetCheckpointTriggerRef}
