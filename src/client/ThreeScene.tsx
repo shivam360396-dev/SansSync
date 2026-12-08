@@ -2,20 +2,21 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { ChronoCity } from './world/ChronoCity';
+import { ForgottenLab } from './world/ForgottenLab';
+import { FracturedSky } from './world/FracturedSky';
+import { FinalLoop } from './world/FinalLoop';
 import { PlayerCharacter, type CharacterTransformRef } from './game/PlayerCharacter';
+import { CHAPTERS, getChapterObjectiveForZ } from './game/chapters';
 import {
-  BRIDGES,
-  EXIT_PORTAL,
-  GATES,
-  LEVEL_BOUNDS,
-  PLATES,
-  PLAYER_SPAWN,
-  STATIC_COLLIDERS,
-  getObjectiveForZ,
-} from './game/levelData';
-import { isPointInCircle, movePlayerWithCollision } from './game/collision';
+  getMovingPlatformPosition,
+  getSupportGroundHeight,
+  isLaserActiveAtTime,
+  isPointInCircle,
+  movePlayerWithCollision,
+} from './game/collision';
 import { soundManager } from './audio/soundManager';
 import type {
+  ChapterId,
   EchoPlaybackState,
   GameScreen,
   LevelObjective,
@@ -35,6 +36,8 @@ export type HudSnapshot = {
   recordElapsed: number;
   maxRecordSec: number;
   hasEcho: boolean;
+  activeEchoCount: number;
+  maxEchoes: number;
   echoRemainingSec: number;
   objective: LevelObjective;
   activePlatesCount: number;
@@ -47,6 +50,7 @@ export type HudSnapshot = {
 };
 
 type Props = {
+  chapterId: ChapterId;
   screen: GameScreen;
   reducedMotion: boolean;
   runId: number;
@@ -59,7 +63,7 @@ type Props = {
 };
 
 const MAX_RECORD_SEC = 18;
-const ECHO_LINGER_SEC = 4.5;
+const ECHO_LINGER_SEC = 5.0;
 const SAMPLE_INTERVAL = 1 / 30;
 
 const checkWebGLAvailable = (): boolean => {
@@ -71,19 +75,8 @@ const checkWebGLAvailable = (): boolean => {
   }
 };
 
-type SimulationProps = {
-  screen: GameScreen;
-  reducedMotion: boolean;
-  runId: number;
-  attempts: number;
-  joystickRef: React.RefObject<JoystickInput>;
-  recordTriggerRef: React.MutableRefObject<(() => void) | null>;
-  resetCheckpointTriggerRef: React.MutableRefObject<(() => void) | null>;
-  onHudUpdate: (hud: HudSnapshot) => void;
-  onWin: (elapsedMs: number, echoCount: number) => void;
-};
-
-const GameSimulation: React.FC<SimulationProps> = ({
+const GameSimulation: React.FC<Props> = ({
+  chapterId,
   screen,
   reducedMotion,
   attempts,
@@ -93,21 +86,31 @@ const GameSimulation: React.FC<SimulationProps> = ({
   onHudUpdate,
   onWin,
 }) => {
+  const level = CHAPTERS[chapterId];
   const { camera } = useThree();
 
   const playerRef = useRef<CharacterTransformRef>({
-    x: PLAYER_SPAWN.x,
-    y: 0,
-    z: PLAYER_SPAWN.z,
+    x: level.spawn.x,
+    y: level.spawn.y,
+    z: level.spawn.z,
     rotY: Math.PI,
     anim: 'idle',
     visible: true,
   });
 
-  const echoRef = useRef<CharacterTransformRef>({
-    x: PLAYER_SPAWN.x,
-    y: 0,
-    z: PLAYER_SPAWN.z,
+  const echoRef0 = useRef<CharacterTransformRef>({
+    x: level.spawn.x,
+    y: level.spawn.y,
+    z: level.spawn.z,
+    rotY: Math.PI,
+    anim: 'idle',
+    visible: false,
+  });
+
+  const echoRef1 = useRef<CharacterTransformRef>({
+    x: level.spawn.x,
+    y: level.spawn.y,
+    z: level.spawn.z,
     rotY: Math.PI,
     anim: 'idle',
     visible: false,
@@ -117,12 +120,13 @@ const GameSimulation: React.FC<SimulationProps> = ({
   const velocityRef = useRef({ vx: 0, vy: 0, vz: 0 });
   const loopPhaseRef = useRef<LoopPhase>('idle');
   const recordedFramesRef = useRef<RecordedFrame[]>([]);
-  const recordStartAnchorRef = useRef({ x: PLAYER_SPAWN.x, y: 0, z: PLAYER_SPAWN.z });
+  const recordStartAnchorRef = useRef({ ...level.spawn });
   const recordElapsedRef = useRef(0);
   const sampleAccumRef = useRef(0);
 
-  const echoPlaybackRef = useRef<EchoPlaybackState | null>(null);
-  const echoTimeRef = useRef(0);
+  const echoPlaybacksRef = useRef<EchoPlaybackState[]>([]);
+  const echoTimesRef = useRef<[number, number]>([0, 0]);
+  const nextEchoSlotRef = useRef(0);
 
   const activePlatesRef = useRef<Set<string>>(new Set());
   const openGatesRef = useRef<Set<string>>(new Set());
@@ -134,51 +138,60 @@ const GameSimulation: React.FC<SimulationProps> = ({
   const [activeBridges, setActiveBridges] = useState<Set<string>>(new Set());
 
   const elapsedMsRef = useRef(0);
+  const worldTimeRef = useRef(0);
   const echoCountRef = useRef(0);
   const wonRef = useRef(false);
   const hudAccumRef = useRef(0);
 
-  const cameraLookRef = useRef(new THREE.Vector3(PLAYER_SPAWN.x, 1.2, PLAYER_SPAWN.z - 2.5));
+  const cameraLookRef = useRef(new THREE.Vector3(level.spawn.x, 1.2, level.spawn.z - 2.5));
 
-  // Initialize camera on mount (each runId remounts GameSimulation cleanly via key={runId})
   useEffect(() => {
-    camera.position.set(PLAYER_SPAWN.x, 5.4, PLAYER_SPAWN.z + 7.8);
-    cameraLookRef.current.set(PLAYER_SPAWN.x, 1.2, PLAYER_SPAWN.z - 2.5);
+    camera.position.set(level.spawn.x, 5.4, level.spawn.z + 7.8);
+    cameraLookRef.current.set(level.spawn.x, 1.2, level.spawn.z - 2.5);
     camera.lookAt(cameraLookRef.current);
-  }, [camera]);
+  }, [camera, level.spawn.x, level.spawn.z]);
 
   const finishRecording = () => {
     const frames = recordedFramesRef.current;
     if (frames.length < 2) {
-      loopPhaseRef.current = echoPlaybackRef.current ? 'replaying' : 'idle';
+      loopPhaseRef.current = echoPlaybacksRef.current.length > 0 ? 'replaying' : 'idle';
       recordElapsedRef.current = 0;
       return;
     }
 
     const duration = recordElapsedRef.current;
     const anchor = { ...recordStartAnchorRef.current };
+    const slot = nextEchoSlotRef.current % level.maxEchoes;
+    nextEchoSlotRef.current += 1;
 
-    echoPlaybackRef.current = {
+    const newEcho: EchoPlaybackState = {
+      id: slot,
       frames: [...frames],
       startAnchor: anchor,
       duration,
       lingerDuration: ECHO_LINGER_SEC,
+      elapsed: 0,
     };
-    echoTimeRef.current = 0;
+
+    const nextList = echoPlaybacksRef.current.filter((e) => e.id !== slot);
+    nextList.push(newEcho);
+    echoPlaybacksRef.current = nextList;
+    echoTimesRef.current[slot] = 0;
     echoCountRef.current += 1;
 
-    // Reset player to where recording started so Echo can assist from there
+    // Reset player to recording anchor
     playerRef.current.x = anchor.x;
-    playerRef.current.y = 0;
+    playerRef.current.y = anchor.y;
     playerRef.current.z = anchor.z;
     velocityRef.current = { vx: 0, vy: 0, vz: 0 };
 
-    echoRef.current.x = frames[0]!.x;
-    echoRef.current.y = frames[0]!.y;
-    echoRef.current.z = frames[0]!.z;
-    echoRef.current.rotY = frames[0]!.rotY;
-    echoRef.current.anim = frames[0]!.anim;
-    echoRef.current.visible = true;
+    const targetRef = slot === 0 ? echoRef0 : echoRef1;
+    targetRef.current.x = frames[0]!.x;
+    targetRef.current.y = frames[0]!.y;
+    targetRef.current.z = frames[0]!.z;
+    targetRef.current.rotY = frames[0]!.rotY;
+    targetRef.current.anim = frames[0]!.anim;
+    targetRef.current.visible = true;
 
     loopPhaseRef.current = 'replaying';
     recordElapsedRef.current = 0;
@@ -192,9 +205,8 @@ const GameSimulation: React.FC<SimulationProps> = ({
     if (loopPhaseRef.current === 'recording') {
       finishRecording();
     } else {
-      // Start new recording from current player position
       const p = playerRef.current;
-      recordStartAnchorRef.current = { x: p.x, y: 0, z: p.z };
+      recordStartAnchorRef.current = { x: p.x, y: Math.max(0, p.y), z: p.z };
       recordedFramesRef.current = [
         { t: 0, x: p.x, y: p.y, z: p.z, rotY: p.rotY, anim: p.anim },
       ];
@@ -209,15 +221,11 @@ const GameSimulation: React.FC<SimulationProps> = ({
     if (screen !== 'playing' || wonRef.current) return;
     const anchor = recordStartAnchorRef.current;
     playerRef.current.x = anchor.x;
-    playerRef.current.y = 0;
+    playerRef.current.y = anchor.y;
     playerRef.current.z = anchor.z;
     velocityRef.current = { vx: 0, vy: 0, vz: 0 };
-    if (echoPlaybackRef.current) {
-      echoTimeRef.current = 0;
-      loopPhaseRef.current = 'replaying';
-    } else {
-      loopPhaseRef.current = 'idle';
-    }
+    echoTimesRef.current = [0, 0];
+    loopPhaseRef.current = echoPlaybacksRef.current.length > 0 ? 'replaying' : 'idle';
     soundManager.playUiClick();
   };
 
@@ -226,7 +234,6 @@ const GameSimulation: React.FC<SimulationProps> = ({
     resetCheckpointTriggerRef.current = resetToLastAnchor;
   });
 
-  // Keyboard listeners (prevent Reddit shortcuts for game keys)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const code = e.code;
@@ -277,11 +284,13 @@ const GameSimulation: React.FC<SimulationProps> = ({
 
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
+    const prevWorldTime = worldTimeRef.current;
+    worldTimeRef.current += dt;
 
     if (screen === 'playing' && !wonRef.current) {
       elapsedMsRef.current += dt * 1000;
 
-      // 1. Gather movement input (keyboard + mobile joystick)
+      // 1. Gather movement input
       const k = keysRef.current;
       let inputX = 0;
       let inputZ = 0;
@@ -313,20 +322,66 @@ const GameSimulation: React.FC<SimulationProps> = ({
       velocityRef.current.vx += (targetVx - velocityRef.current.vx) * Math.min(1, dt * accel);
       velocityRef.current.vz += (targetVz - velocityRef.current.vz) * Math.min(1, dt * accel);
 
-      // Gravity & Jumping
-      const isGrounded = playerRef.current.y <= 0.001;
+      // Carry player on moving platform if standing on one
+      if (level.movingPlatforms && playerRef.current.y <= 0.12) {
+        for (const plat of level.movingPlatforms) {
+          const prevP = getMovingPlatformPosition(plat, prevWorldTime);
+          const nextP = getMovingPlatformPosition(plat, worldTimeRef.current);
+          if (
+            playerRef.current.x >= prevP.x - plat.width / 2 - 0.25 &&
+            playerRef.current.x <= prevP.x + plat.width / 2 + 0.25 &&
+            playerRef.current.z >= prevP.z - plat.depth / 2 - 0.25 &&
+            playerRef.current.z <= prevP.z + plat.depth / 2 + 0.25
+          ) {
+            playerRef.current.x += nextP.x - prevP.x;
+            playerRef.current.z += nextP.z - prevP.z;
+          }
+        }
+      }
+
+      // Ground check (supports continuous ground OR floating islands/moving platforms)
+      const support = getSupportGroundHeight(
+        playerRef.current.x,
+        playerRef.current.z,
+        level.islands,
+        level.movingPlatforms,
+        level.bridges,
+        activeBridgesRef.current,
+        worldTimeRef.current
+      );
+
+      const isGrounded =
+        support.groundY !== null &&
+        playerRef.current.y <= support.groundY + 0.05 &&
+        velocityRef.current.vy <= 0;
+
       if ((k.Space || joy?.jump) && isGrounded) {
-        velocityRef.current.vy = 8.2;
-        playerRef.current.y = 0.01;
+        velocityRef.current.vy = 8.4;
+        playerRef.current.y = (support.groundY ?? 0) + 0.02;
         if (joy) joy.jump = false;
       }
+
       if (!isGrounded || velocityRef.current.vy > 0) {
         velocityRef.current.vy -= 22 * dt;
         playerRef.current.y += velocityRef.current.vy * dt;
-        if (playerRef.current.y <= 0) {
-          playerRef.current.y = 0;
+        if (
+          support.groundY !== null &&
+          playerRef.current.y <= support.groundY &&
+          velocityRef.current.vy <= 0
+        ) {
+          playerRef.current.y = support.groundY;
           velocityRef.current.vy = 0;
         }
+      }
+
+      // Void fall respawn for Fractured Sky
+      if (level.hasVoidFall && playerRef.current.y < -4.5) {
+        const anchor = recordStartAnchorRef.current;
+        playerRef.current.x = anchor.x;
+        playerRef.current.y = anchor.y;
+        playerRef.current.z = anchor.z;
+        velocityRef.current = { vx: 0, vy: 0, vz: 0 };
+        soundManager.playPlateDeactivate();
       }
 
       const speed = Math.hypot(velocityRef.current.vx, velocityRef.current.vz);
@@ -335,21 +390,42 @@ const GameSimulation: React.FC<SimulationProps> = ({
           { x: playerRef.current.x, y: playerRef.current.y, z: playerRef.current.z },
           velocityRef.current.vx * dt,
           velocityRef.current.vz * dt,
-          STATIC_COLLIDERS,
+          level.staticColliders,
           openGatesRef.current,
-          activeBridgesRef.current
+          activeBridgesRef.current,
+          level.bounds
         );
         playerRef.current.x = nextPos.x;
         playerRef.current.z = nextPos.z;
         playerRef.current.rotY = Math.atan2(velocityRef.current.vx, velocityRef.current.vz);
-        if (playerRef.current.y > 0.05) {
+        if (!isGrounded) {
           playerRef.current.anim = 'jump';
         } else {
           playerRef.current.anim = isRunning && speed > 5.8 ? 'run' : 'walk';
           soundManager.playFootstep(isRunning && speed > 5.8);
         }
       } else {
-        playerRef.current.anim = playerRef.current.y > 0.05 ? 'jump' : 'idle';
+        playerRef.current.anim = !isGrounded ? 'jump' : 'idle';
+      }
+
+      // Laser barrier hazard check (Chapters 02 & 04)
+      if (level.lasers) {
+        for (const laser of level.lasers) {
+          if (
+            isLaserActiveAtTime(laser, worldTimeRef.current) &&
+            Math.abs(playerRef.current.z - laser.z) < 0.45 &&
+            Math.abs(playerRef.current.x - laser.x) < laser.width / 2 &&
+            playerRef.current.y < 1.9
+          ) {
+            const anchor = recordStartAnchorRef.current;
+            playerRef.current.x = anchor.x;
+            playerRef.current.y = anchor.y;
+            playerRef.current.z = anchor.z;
+            velocityRef.current = { vx: 0, vy: 0, vz: 0 };
+            soundManager.playPlateDeactivate();
+            break;
+          }
+        }
       }
 
       // 2. Recording sampling
@@ -372,29 +448,34 @@ const GameSimulation: React.FC<SimulationProps> = ({
         }
       }
 
-      // 3. Echo playback (smooth interpolation + linger + loop)
-      const playback = echoPlaybackRef.current;
-      if (playback && playback.frames.length > 0) {
-        const totalCycle = playback.duration + playback.lingerDuration;
-        echoTimeRef.current += dt;
-        if (echoTimeRef.current > totalCycle) {
-          echoTimeRef.current = echoTimeRef.current % totalCycle;
+      // 3. Echo playback for all active Echo slots (1 or 2)
+      echoRef0.current.visible = false;
+      echoRef1.current.visible = false;
+      let maxEchoRemaining = 0;
+
+      for (const pb of echoPlaybacksRef.current) {
+        if (pb.frames.length === 0) continue;
+        const totalCycle = pb.duration + pb.lingerDuration;
+        const slotIdx = pb.id === 0 ? 0 : 1;
+        let t = echoTimesRef.current[slotIdx] + dt;
+        if (t > totalCycle) {
+          t = t % totalCycle;
         }
+        echoTimesRef.current[slotIdx] = t;
+        maxEchoRemaining = Math.max(maxEchoRemaining, Math.max(0, totalCycle - t));
 
-        const t = echoTimeRef.current;
-        const frames = playback.frames;
+        const targetRef = pb.id === 0 ? echoRef0 : echoRef1;
+        const frames = pb.frames;
 
-        if (t >= playback.duration) {
-          // Linger at final recorded pose
+        if (t >= pb.duration) {
           const last = frames[frames.length - 1]!;
-          echoRef.current.x = last.x;
-          echoRef.current.y = last.y;
-          echoRef.current.z = last.z;
-          echoRef.current.rotY = last.rotY;
-          echoRef.current.anim = 'idle';
-          echoRef.current.visible = true;
+          targetRef.current.x = last.x;
+          targetRef.current.y = last.y;
+          targetRef.current.z = last.z;
+          targetRef.current.rotY = last.rotY;
+          targetRef.current.anim = 'idle';
+          targetRef.current.visible = true;
         } else {
-          // Find surrounding frames
           let idx = 0;
           while (idx < frames.length - 2 && frames[idx + 1]!.t < t) {
             idx++;
@@ -404,20 +485,18 @@ const GameSimulation: React.FC<SimulationProps> = ({
           const span = Math.max(0.0001, f1.t - f0.t);
           const alpha = Math.max(0, Math.min(1, (t - f0.t) / span));
 
-          echoRef.current.x = f0.x + (f1.x - f0.x) * alpha;
-          echoRef.current.y = f0.y + (f1.y - f0.y) * alpha;
-          echoRef.current.z = f0.z + (f1.z - f0.z) * alpha;
-          echoRef.current.rotY = f1.rotY;
-          echoRef.current.anim = f0.anim;
-          echoRef.current.visible = true;
+          targetRef.current.x = f0.x + (f1.x - f0.x) * alpha;
+          targetRef.current.y = f0.y + (f1.y - f0.y) * alpha;
+          targetRef.current.z = f0.z + (f1.z - f0.z) * alpha;
+          targetRef.current.rotY = f1.rotY;
+          targetRef.current.anim = f0.anim;
+          targetRef.current.visible = true;
         }
-      } else {
-        echoRef.current.visible = false;
       }
 
       // 4. Evaluate pressure plates, gates, and bridges
       const nextPlates = new Set<string>();
-      for (const plate of PLATES) {
+      for (const plate of level.plates) {
         const playerOn = isPointInCircle(
           playerRef.current.x,
           playerRef.current.z,
@@ -425,21 +504,18 @@ const GameSimulation: React.FC<SimulationProps> = ({
           plate.z,
           plate.radius
         );
-        const echoOn =
-          echoRef.current.visible &&
-          isPointInCircle(
-            echoRef.current.x,
-            echoRef.current.z,
-            plate.x,
-            plate.z,
-            plate.radius
-          );
-        if (playerOn || echoOn) {
+        const echo0On =
+          echoRef0.current.visible &&
+          isPointInCircle(echoRef0.current.x, echoRef0.current.z, plate.x, plate.z, plate.radius);
+        const echo1On =
+          echoRef1.current.visible &&
+          isPointInCircle(echoRef1.current.x, echoRef1.current.z, plate.x, plate.z, plate.radius);
+
+        if (playerOn || echo0On || echo1On) {
           nextPlates.add(plate.id);
         }
       }
 
-      // Plate audio & React sync
       let platesChanged = nextPlates.size !== activePlatesRef.current.size;
       if (!platesChanged) {
         for (const id of nextPlates) {
@@ -460,9 +536,8 @@ const GameSimulation: React.FC<SimulationProps> = ({
         setActivePlates(new Set(nextPlates));
       }
 
-      // Gates
       const nextGates = new Set<string>();
-      for (const gate of GATES) {
+      for (const gate of level.gates) {
         if (gate.latchOpen && latchedGatesRef.current.has(gate.id)) {
           nextGates.add(gate.id);
           continue;
@@ -485,9 +560,8 @@ const GameSimulation: React.FC<SimulationProps> = ({
         setOpenGates(new Set(nextGates));
       }
 
-      // Bridges
       const nextBridges = new Set<string>();
-      for (const bridge of BRIDGES) {
+      for (const bridge of level.bridges) {
         if (nextPlates.has(bridge.requiredPlateId)) {
           nextBridges.add(bridge.id);
         }
@@ -503,14 +577,14 @@ const GameSimulation: React.FC<SimulationProps> = ({
         setActiveBridges(new Set(nextBridges));
       }
 
-      // 5. Win condition (Central Gateway Portal)
+      // 5. Win condition
       if (
         isPointInCircle(
           playerRef.current.x,
           playerRef.current.z,
-          EXIT_PORTAL.x,
-          EXIT_PORTAL.z,
-          EXIT_PORTAL.radius
+          level.exitPortal.x,
+          level.exitPortal.z,
+          level.exitPortal.radius
         )
       ) {
         wonRef.current = true;
@@ -523,10 +597,6 @@ const GameSimulation: React.FC<SimulationProps> = ({
       hudAccumRef.current += dt;
       if (hudAccumRef.current >= 0.1) {
         hudAccumRef.current = 0;
-        const pb = echoPlaybackRef.current;
-        const echoRem = pb
-          ? Math.max(0, pb.duration + pb.lingerDuration - echoTimeRef.current)
-          : 0;
         const sec = elapsedMsRef.current / 1000;
         const projectedScore = Math.max(
           500,
@@ -542,13 +612,15 @@ const GameSimulation: React.FC<SimulationProps> = ({
           loopPhase: loopPhaseRef.current,
           recordElapsed: recordElapsedRef.current,
           maxRecordSec: MAX_RECORD_SEC,
-          hasEcho: Boolean(pb),
-          echoRemainingSec: echoRem,
-          objective: getObjectiveForZ(playerRef.current.z),
+          hasEcho: echoPlaybacksRef.current.length > 0,
+          activeEchoCount: echoPlaybacksRef.current.length,
+          maxEchoes: level.maxEchoes,
+          echoRemainingSec: maxEchoRemaining,
+          objective: getChapterObjectiveForZ(level, playerRef.current.z),
           activePlatesCount: nextPlates.size,
-          gate1Open: nextGates.has('gate1'),
-          bridge1Active: nextBridges.has('bridge1'),
-          gate2Open: nextGates.has('gate2'),
+          gate1Open: nextGates.size > 0,
+          bridge1Active: nextBridges.size > 0,
+          gate2Open: nextGates.size > 1,
           elapsedMs: elapsedMsRef.current,
           echoCount: echoCountRef.current,
           projectedScore,
@@ -556,26 +628,24 @@ const GameSimulation: React.FC<SimulationProps> = ({
       }
     }
 
-    // 7. Smooth Third-Person Follow Camera with anti-wall-clipping
+    // 7. Smooth Third-Person Follow Camera
     const targetX = Math.max(
-      LEVEL_BOUNDS.minX + 3,
-      Math.min(LEVEL_BOUNDS.maxX - 3, playerRef.current.x)
+      level.bounds.minX + 2.5,
+      Math.min(level.bounds.maxX - 2.5, playerRef.current.x)
     );
     const targetZ = playerRef.current.z;
 
     const desiredCamX = Math.max(-10.2, Math.min(10.2, targetX * 0.85));
-    let desiredCamY = screen === 'menu' ? 6.5 : 5.4 + playerRef.current.y * 0.45;
-    let desiredCamZ = targetZ + (screen === 'menu' ? 10.5 : 7.8);
+    let desiredCamY =
+      screen === 'menu' || screen === 'intro' ? 6.5 : 5.4 + Math.max(0, playerRef.current.y) * 0.45;
+    let desiredCamZ = targetZ + (screen === 'menu' || screen === 'intro' ? 10.5 : 7.8);
 
-    // Prevent camera from sitting behind security walls at Z=4 or Z=-34 when player just crossed
     if (screen === 'playing') {
-      if (targetZ < 3.5 && desiredCamZ > 3.2) {
-        desiredCamY = 6.6;
-        desiredCamZ = Math.min(desiredCamZ, targetZ + 5.2);
-      }
-      if (targetZ < -34.5 && desiredCamZ > -34.8) {
-        desiredCamY = 6.6;
-        desiredCamZ = Math.min(desiredCamZ, targetZ + 5.2);
+      for (const gate of level.gates) {
+        if (targetZ < gate.z - 0.5 && desiredCamZ > gate.z - 0.8) {
+          desiredCamY = 6.6;
+          desiredCamZ = Math.min(desiredCamZ, targetZ + 5.2);
+        }
       }
     }
 
@@ -586,7 +656,7 @@ const GameSimulation: React.FC<SimulationProps> = ({
     cam.position.z += (desiredCamZ - cam.position.z) * camAlpha;
 
     const lookTargetX = targetX;
-    const lookTargetY = 1.25 + playerRef.current.y * 0.5;
+    const lookTargetY = 1.25 + Math.max(0, playerRef.current.y) * 0.5;
     const lookTargetZ = targetZ - 2.6;
     cameraLookRef.current.x += (lookTargetX - cameraLookRef.current.x) * camAlpha;
     cameraLookRef.current.y += (lookTargetY - cameraLookRef.current.y) * camAlpha;
@@ -596,11 +666,8 @@ const GameSimulation: React.FC<SimulationProps> = ({
 
   return (
     <>
-      <color attach="background" args={['#050a18']} />
-      <fog attach="fog" args={['#050a18', 22, 76]} />
-
-      <ambientLight intensity={0.55} color="#7dd3fc" />
-      <hemisphereLight args={['#38bdf8', '#0f172a', 0.45]} />
+      <ambientLight intensity={0.6} color="#bae6fd" />
+      <hemisphereLight args={['#38bdf8', '#0f172a', 0.48]} />
       <directionalLight
         castShadow
         position={[18, 28, 16]}
@@ -616,15 +683,51 @@ const GameSimulation: React.FC<SimulationProps> = ({
         shadow-camera-bottom={-45}
       />
 
-      <ChronoCity
-        activePlates={activePlates}
-        openGates={openGates}
-        activeBridges={activeBridges}
-        reducedMotion={reducedMotion}
-      />
+      {chapterId === 'ch01' && (
+        <>
+          <color attach="background" args={['#050a18']} />
+          <fog attach="fog" args={['#050a18', 22, 76]} />
+          <ChronoCity
+            activePlates={activePlates}
+            openGates={openGates}
+            activeBridges={activeBridges}
+            reducedMotion={reducedMotion}
+          />
+        </>
+      )}
+
+      {chapterId === 'ch02' && (
+        <ForgottenLab
+          level={level}
+          activePlates={activePlates}
+          openGates={openGates}
+          reducedMotion={reducedMotion}
+        />
+      )}
+
+      {chapterId === 'ch03' && (
+        <FracturedSky
+          level={level}
+          activePlates={activePlates}
+          activeBridges={activeBridges}
+          reducedMotion={reducedMotion}
+        />
+      )}
+
+      {chapterId === 'ch04' && (
+        <FinalLoop
+          level={level}
+          activePlates={activePlates}
+          openGates={openGates}
+          reducedMotion={reducedMotion}
+        />
+      )}
 
       <PlayerCharacter transformRef={playerRef} isEcho={false} reducedMotion={reducedMotion} />
-      <PlayerCharacter transformRef={echoRef} isEcho={true} reducedMotion={reducedMotion} />
+      <PlayerCharacter transformRef={echoRef0} isEcho={true} reducedMotion={reducedMotion} />
+      {level.maxEchoes > 1 && (
+        <PlayerCharacter transformRef={echoRef1} isEcho={true} reducedMotion={reducedMotion} />
+      )}
     </>
   );
 };
@@ -641,10 +744,7 @@ export const ThreeScene: React.FC<Props> = (props) => {
             {contextLost ? 'Graphics Context Interrupted' : 'WebGL Unavailable'}
           </h2>
           <p className="text-sm text-slate-300 mb-4">
-            SansSync requires WebGL hardware acceleration to render the 3D Chrono City world.
-            {contextLost
-              ? ' Please reload the game modal to restore the 3D view.'
-              : ' Please enable WebGL or try a supported browser.'}
+            SansSync requires WebGL hardware acceleration to render the 3D world.
           </p>
           <button
             type="button"
@@ -671,7 +771,7 @@ export const ThreeScene: React.FC<Props> = (props) => {
         });
       }}
     >
-      <GameSimulation key={props.runId} {...props} />
+      <GameSimulation key={`${props.chapterId}-${props.runId}`} {...props} />
     </Canvas>
   );
 };

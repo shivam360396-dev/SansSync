@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import { context, redis, reddit } from '@devvit/web/server';
 import type {
+  ChapterId,
+  ChapterProgress,
   DailyChallengeResponse,
   LeaderboardEntry,
   LeaderboardResponse,
@@ -8,6 +10,11 @@ import type {
   ScoreSubmissionRequest,
   ScoreSubmissionResponse,
 } from '../../shared/api';
+
+const CHAPTER_ORDER: ChapterId[] = ['ch01', 'ch02', 'ch03', 'ch04'];
+
+const isValidChapterId = (val: unknown): val is ChapterId =>
+  val === 'ch01' || val === 'ch02' || val === 'ch03' || val === 'ch04';
 
 const todayString = (): string => new Date().toISOString().slice(0, 10);
 
@@ -61,6 +68,59 @@ export const calculateAuthoritativeScore = (
   return Math.max(500, Math.min(10000, 10000 - timePenalty - attemptPenalty - echoPenalty));
 };
 
+const extractChapterProgress = (
+  existing: Record<string, string> | undefined
+): {
+  unlockedChapters: ChapterId[];
+  chapterProgress: Record<ChapterId, ChapterProgress>;
+} => {
+  const ch01Score = existing?.bestScore ? parseInt(existing.bestScore, 10) : 0;
+  const ch01TimeRaw = existing?.bestTime ? parseInt(existing.bestTime, 10) : NaN;
+  const ch01Completed =
+    existing?.ch01_completed === '1' ||
+    (Number.isFinite(ch01Score) && ch01Score > 0);
+
+  const readChapter = (id: ChapterId): ChapterProgress => {
+    if (id === 'ch01') {
+      return {
+        completed: ch01Completed,
+        bestScore: Number.isFinite(ch01Score) ? ch01Score : 0,
+        bestTimeMs:
+          Number.isFinite(ch01TimeRaw) && ch01TimeRaw < Number.MAX_SAFE_INTEGER
+            ? ch01TimeRaw
+            : null,
+      };
+    }
+    const completed = existing?.[`${id}_completed`] === '1';
+    const score = existing?.[`${id}_bestScore`]
+      ? parseInt(existing[`${id}_bestScore`]!, 10)
+      : 0;
+    const timeRaw = existing?.[`${id}_bestTime`]
+      ? parseInt(existing[`${id}_bestTime`]!, 10)
+      : NaN;
+    return {
+      completed,
+      bestScore: Number.isFinite(score) ? score : 0,
+      bestTimeMs:
+        Number.isFinite(timeRaw) && timeRaw < Number.MAX_SAFE_INTEGER ? timeRaw : null,
+    };
+  };
+
+  const chapterProgress: Record<ChapterId, ChapterProgress> = {
+    ch01: readChapter('ch01'),
+    ch02: readChapter('ch02'),
+    ch03: readChapter('ch03'),
+    ch04: readChapter('ch04'),
+  };
+
+  const unlockedChapters: ChapterId[] = ['ch01'];
+  if (chapterProgress.ch01.completed) unlockedChapters.push('ch02');
+  if (chapterProgress.ch02.completed) unlockedChapters.push('ch03');
+  if (chapterProgress.ch03.completed) unlockedChapters.push('ch04');
+
+  return { unlockedChapters, chapterProgress };
+};
+
 export const score = new Hono();
 
 score.post('/submit', async (c) => {
@@ -74,6 +134,7 @@ score.post('/submit', async (c) => {
 
     const body = (await c.req.json()) as Partial<ScoreSubmissionRequest>;
     const { runId, timeMs, attempts, echoCount, isDaily, challengeDate } = body;
+    const chapterId: ChapterId = isValidChapterId(body.chapterId) ? body.chapterId : 'ch01';
 
     if (typeof runId !== 'string' || runId.trim().length < 6 || runId.length > 80) {
       return c.json({ status: 'error', message: 'Invalid run identifier' }, 400);
@@ -117,25 +178,32 @@ score.post('/submit', async (c) => {
     const dailyKey = `leaderboard:daily:${today}`;
     const globalKey = 'leaderboard:global';
     const weeklyKey = `leaderboard:weekly:${weekString()}`;
+    const chapterKey = `leaderboard:chapter:${chapterId}`;
 
     const existing = await redis.hGetAll(playerKey);
+    const { unlockedChapters: prevUnlocked, chapterProgress } = extractChapterProgress(existing);
+
     const lastDaily = existing?.lastDailyDate ?? '';
-    const bestScore = existing?.bestScore ? parseInt(existing.bestScore, 10) : 0;
-    const bestTime = existing?.bestTime ? parseInt(existing.bestTime, 10) : Number.MAX_SAFE_INTEGER;
     const totalGames = existing?.totalGames ? parseInt(existing.totalGames, 10) : 0;
     const streak = existing?.streak ? parseInt(existing.streak, 10) : 0;
     const totalCompleted = existing?.totalCompleted ? parseInt(existing.totalCompleted, 10) : 0;
+
+    const currentChapterStats = chapterProgress[chapterId];
+    const prevChapterBest = currentChapterStats.bestScore;
+    const prevChapterBestTime = currentChapterStats.bestTimeMs ?? Number.MAX_SAFE_INTEGER;
 
     if (alreadyProcessed) {
       return c.json<ScoreSubmissionResponse>({
         status: 'ok',
         player: playerIdentity,
+        chapterId,
         score: computedScore,
-        newBestScore: bestScore,
-        newBestTime: bestTime === Number.MAX_SAFE_INTEGER ? timeMs : bestTime,
+        newBestScore: prevChapterBest,
+        newBestTime: prevChapterBestTime === Number.MAX_SAFE_INTEGER ? timeMs : prevChapterBestTime,
         totalGames,
         streak,
         totalCompleted,
+        unlockedChapters: prevUnlocked,
         message: 'Run score already recorded.',
       });
     }
@@ -145,12 +213,14 @@ score.post('/submit', async (c) => {
         {
           status: 'ok',
           player: playerIdentity,
+          chapterId,
           score: computedScore,
-          newBestScore: bestScore,
-          newBestTime: bestTime === Number.MAX_SAFE_INTEGER ? timeMs : bestTime,
+          newBestScore: prevChapterBest,
+          newBestTime: prevChapterBestTime === Number.MAX_SAFE_INTEGER ? timeMs : prevChapterBestTime,
           totalGames,
           streak,
           totalCompleted,
+          unlockedChapters: prevUnlocked,
           alreadySubmittedDaily: true,
           message: 'Daily challenge already recorded for today.',
         },
@@ -158,11 +228,14 @@ score.post('/submit', async (c) => {
       );
     }
 
-    let newBestScore = bestScore;
-    let newBestTime = bestTime;
-    if (computedScore > bestScore || (computedScore === bestScore && timeMs < bestTime)) {
-      newBestScore = computedScore;
-      newBestTime = timeMs;
+    let newChapterBestScore = prevChapterBest;
+    let newChapterBestTime = prevChapterBestTime;
+    if (
+      computedScore > prevChapterBest ||
+      (computedScore === prevChapterBest && timeMs < prevChapterBestTime)
+    ) {
+      newChapterBestScore = computedScore;
+      newChapterBestTime = timeMs;
     }
 
     let newStreak = streak;
@@ -175,25 +248,43 @@ score.post('/submit', async (c) => {
       updatedLastDaily = today;
     }
 
+    const updatedHash: Record<string, string> = {
+      username: playerIdentity,
+      userId: userId ?? '',
+      totalCompleted: (totalCompleted + 1).toString(),
+      streak: newStreak.toString(),
+      lastDailyDate: updatedLastDaily,
+      totalGames: (totalGames + 1).toString(),
+      updatedAt: new Date().toISOString(),
+      [`${chapterId}_completed`]: '1',
+      [`${chapterId}_bestScore`]: newChapterBestScore.toString(),
+      [`${chapterId}_bestTime`]: newChapterBestTime.toString(),
+    };
+
+    // Preserve Chapter 01 fields as primary bestScore/bestTime without overwriting from Ch02-04
+    if (chapterId === 'ch01') {
+      updatedHash.bestScore = newChapterBestScore.toString();
+      updatedHash.bestTime = newChapterBestTime.toString();
+    }
+
     await Promise.all([
       redis.set(runLockKey, '1', { expiration: new Date(Date.now() + 86400000) }),
-      redis.hSet(playerKey, {
-        username: playerIdentity,
-        userId: userId ?? '',
-        bestScore: newBestScore.toString(),
-        bestTime: newBestTime.toString(),
-        totalCompleted: (totalCompleted + 1).toString(),
-        streak: newStreak.toString(),
-        lastDailyDate: updatedLastDaily,
-        totalGames: (totalGames + 1).toString(),
-        updatedAt: new Date().toISOString(),
-      }),
+      redis.hSet(playerKey, updatedHash),
     ]);
 
     const leaderboardUpdates: Promise<number>[] = [
-      redis.zAdd(globalKey, { member: playerIdentity, score: newBestScore }),
-      redis.zAdd(weeklyKey, { member: playerIdentity, score: Math.max(computedScore, bestScore) }),
+      redis.zAdd(chapterKey, { member: playerIdentity, score: newChapterBestScore }),
     ];
+
+    if (chapterId === 'ch01') {
+      leaderboardUpdates.push(
+        redis.zAdd(globalKey, { member: playerIdentity, score: newChapterBestScore }),
+        redis.zAdd(weeklyKey, {
+          member: playerIdentity,
+          score: Math.max(computedScore, prevChapterBest),
+        })
+      );
+    }
     if (isDaily) {
       leaderboardUpdates.push(
         redis.zAdd(dailyKey, { member: playerIdentity, score: computedScore })
@@ -201,15 +292,27 @@ score.post('/submit', async (c) => {
     }
     await Promise.all(leaderboardUpdates);
 
+    const nextIdx = CHAPTER_ORDER.indexOf(chapterId) + 1;
+    const candidateUnlock = nextIdx < CHAPTER_ORDER.length ? CHAPTER_ORDER[nextIdx] : undefined;
+    const newlyUnlockedChapter =
+      candidateUnlock && !prevUnlocked.includes(candidateUnlock) ? candidateUnlock : undefined;
+    const unlockedChapters =
+      newlyUnlockedChapter && !prevUnlocked.includes(newlyUnlockedChapter)
+        ? [...prevUnlocked, newlyUnlockedChapter]
+        : prevUnlocked;
+
     const response: ScoreSubmissionResponse = {
       status: 'ok',
       player: playerIdentity,
+      chapterId,
       score: computedScore,
-      newBestScore,
-      newBestTime,
+      newBestScore: newChapterBestScore,
+      newBestTime: newChapterBestTime,
       totalGames: totalGames + 1,
       streak: newStreak,
       totalCompleted: totalCompleted + 1,
+      unlockedChapters,
+      newlyUnlockedChapter,
     };
     return c.json(response);
   } catch (err) {
@@ -231,19 +334,28 @@ score.get('/stats', async (c) => {
         streak: 0,
         lastDailyDate: null,
         totalGames: 0,
+        unlockedChapters: ['ch01'],
+        chapterProgress: {
+          ch01: { completed: false, bestScore: 0, bestTimeMs: null },
+          ch02: { completed: false, bestScore: 0, bestTimeMs: null },
+          ch03: { completed: false, bestScore: 0, bestTimeMs: null },
+          ch04: { completed: false, bestScore: 0, bestTimeMs: null },
+        },
       });
     }
 
     const existing = await redis.hGetAll(`player:${playerIdentity}`);
-    const bestTimeRaw = existing?.bestTime ? parseInt(existing.bestTime, 10) : NaN;
+    const { unlockedChapters, chapterProgress } = extractChapterProgress(existing);
     return c.json<PlayerStatsResponse>({
       username: playerIdentity,
-      bestScore: existing?.bestScore ? parseInt(existing.bestScore, 10) : 0,
-      bestTimeMs: Number.isFinite(bestTimeRaw) && bestTimeRaw < Number.MAX_SAFE_INTEGER ? bestTimeRaw : null,
+      bestScore: chapterProgress.ch01.bestScore,
+      bestTimeMs: chapterProgress.ch01.bestTimeMs,
       totalCompleted: existing?.totalCompleted ? parseInt(existing.totalCompleted, 10) : 0,
       streak: existing?.streak ? parseInt(existing.streak, 10) : 0,
       lastDailyDate: existing?.lastDailyDate || null,
       totalGames: existing?.totalGames ? parseInt(existing.totalGames, 10) : 0,
+      unlockedChapters,
+      chapterProgress,
     });
   } catch (err) {
     console.error('Stats fetch error:', err);
@@ -262,7 +374,8 @@ function parsePagination(query: (name: string) => string | undefined) {
 async function fetchLeaderboard(
   setKey: string,
   limit: number,
-  offset: number
+  offset: number,
+  timeField = 'bestTime'
 ): Promise<LeaderboardResponse> {
   const [items, total, username] = await Promise.all([
     redis.zRange(setKey, offset, offset + limit - 1, { by: 'rank', reverse: true }),
@@ -273,11 +386,14 @@ async function fetchLeaderboard(
   const playerIdentity = username ?? context.userId;
 
   const playerHashes = await Promise.all(
-    items.map((item) => redis.hGetAll(`player:${item.member}`).catch(() => ({} as Record<string, string>)))
+    items.map((item) =>
+      redis.hGetAll(`player:${item.member}`).catch(() => ({} as Record<string, string>))
+    )
   );
 
   const entries: LeaderboardEntry[] = items.map((item, idx) => {
-    const rawTime = playerHashes[idx]?.bestTime ? parseInt(playerHashes[idx]!.bestTime!, 10) : NaN;
+    const rawStr = playerHashes[idx]?.[timeField] ?? playerHashes[idx]?.bestTime;
+    const rawTime = rawStr ? parseInt(rawStr, 10) : NaN;
     return {
       rank: offset + idx + 1,
       username: item.member,
@@ -342,6 +458,25 @@ score.get('/leaderboard/weekly', async (c) => {
   } catch (err) {
     console.error('Weekly leaderboard error:', err);
     return c.json({ status: 'error', message: 'Failed to load weekly leaderboard' }, 500);
+  }
+});
+
+score.get('/leaderboard/chapter/:chapterId', async (c) => {
+  try {
+    const rawId = c.req.param('chapterId');
+    const chapterId: ChapterId = isValidChapterId(rawId) ? rawId : 'ch01';
+    const { limit, offset } = parsePagination((k) => c.req.query(k));
+    const timeField = chapterId === 'ch01' ? 'bestTime' : `${chapterId}_bestTime`;
+    const data = await fetchLeaderboard(
+      `leaderboard:chapter:${chapterId}`,
+      limit,
+      offset,
+      timeField
+    );
+    return c.json(data);
+  } catch (err) {
+    console.error('Chapter leaderboard error:', err);
+    return c.json({ status: 'error', message: 'Failed to load chapter leaderboard' }, 500);
   }
 });
 

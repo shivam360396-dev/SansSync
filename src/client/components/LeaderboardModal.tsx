@@ -1,7 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import type { LeaderboardResponse } from '../../shared/api';
 
-type BoardTab = 'daily' | 'weekly' | 'global';
+type BoardTab = 'daily' | 'weekly' | 'global' | 'ch02' | 'ch03' | 'ch04';
+
+const TAB_LABELS: { id: BoardTab; label: string }[] = [
+  { id: 'daily', label: 'Daily' },
+  { id: 'weekly', label: 'Weekly' },
+  { id: 'global', label: 'Ch 01' },
+  { id: 'ch02', label: 'Ch 02' },
+  { id: 'ch03', label: 'Ch 03' },
+  { id: 'ch04', label: 'Ch 04' },
+];
 
 type Props = {
   onClose: () => void;
@@ -18,7 +27,11 @@ export const LeaderboardModal: React.FC<Props> = ({ onClose }) => {
     let active = true;
     const fetchBoard = async () => {
       try {
-        const res = await fetch(`/api/score/leaderboard/${tab}?limit=15&offset=0`);
+        const endpoint =
+          tab === 'ch02' || tab === 'ch03' || tab === 'ch04'
+            ? `/api/score/leaderboard/chapter/${tab}?limit=15&offset=0`
+            : `/api/score/leaderboard/${tab}?limit=15&offset=0`;
+        const res = await fetch(endpoint);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = (await res.json()) as LeaderboardResponse;
         if (active) setData(json);
@@ -80,19 +93,19 @@ export const LeaderboardModal: React.FC<Props> = ({ onClose }) => {
           </div>
         </div>
 
-        <div className="flex gap-2 mb-4">
-          {(['daily', 'weekly', 'global'] as const).map((t) => (
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 mb-4">
+          {TAB_LABELS.map((t) => (
             <button
-              key={t}
+              key={t.id}
               type="button"
-              onClick={() => handleTabChange(t)}
-              className={`flex-1 py-2 rounded-lg text-xs font-bold uppercase tracking-wider cursor-pointer transition ${
-                tab === t
+              onClick={() => handleTabChange(t.id)}
+              className={`py-2 rounded-lg text-[11px] font-bold uppercase tracking-wider cursor-pointer transition ${
+                tab === t.id
                   ? 'bg-cyan-500 text-slate-950'
                   : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
               }`}
             >
-              {t}
+              {t.label}
             </button>
           ))}
         </div>

@@ -1,3 +1,5 @@
+export type ChapterId = 'ch01' | 'ch02' | 'ch03' | 'ch04';
+
 export type InitResponse = {
   type: 'init';
   postId: string;
@@ -19,6 +21,7 @@ export type DecrementResponse = {
 
 export type ScoreSubmissionRequest = {
   runId: string;
+  chapterId?: ChapterId;
   timeMs: number;
   attempts: number;
   echoCount: number;
@@ -26,15 +29,24 @@ export type ScoreSubmissionRequest = {
   challengeDate: string; // YYYY-MM-DD
 };
 
+export type ChapterProgress = {
+  completed: boolean;
+  bestScore: number;
+  bestTimeMs: number | null;
+};
+
 export type ScoreSubmissionResponse = {
   status: 'ok' | 'error';
   player: string;
+  chapterId: ChapterId;
   score: number;
   newBestScore: number;
   newBestTime: number;
   totalGames: number;
   streak: number;
   totalCompleted: number;
+  unlockedChapters: ChapterId[];
+  newlyUnlockedChapter?: ChapterId;
   alreadySubmittedDaily?: boolean;
   message?: string;
 };
@@ -63,6 +75,8 @@ export type PlayerStatsResponse = {
   streak: number;
   lastDailyDate: string | null;
   totalGames: number;
+  unlockedChapters: ChapterId[];
+  chapterProgress: Record<ChapterId, ChapterProgress>;
 };
 
 export type DailyChallengeResponse = {

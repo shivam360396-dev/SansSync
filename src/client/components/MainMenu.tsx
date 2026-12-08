@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
-import type { DailyChallengeResponse, PlayerStatsResponse } from '../../shared/api';
+import type { ChapterId, DailyChallengeResponse, PlayerStatsResponse } from '../../shared/api';
 import { LeaderboardModal } from './LeaderboardModal';
+import { ChapterSelectModal } from './ChapterSelectModal';
 
 type Props = {
   dailyChallenge: DailyChallengeResponse | null;
   playerStats: PlayerStatsResponse | null;
   soundEnabled: boolean;
   reducedMotion: boolean;
-  onPlayStandard: () => void;
+  onPlayChapter: (chapterId: ChapterId) => void;
   onPlayDaily: () => void;
   onToggleSound: () => void;
   onToggleReducedMotion: () => void;
@@ -18,12 +19,18 @@ export const MainMenu: React.FC<Props> = ({
   playerStats,
   soundEnabled,
   reducedMotion,
-  onPlayStandard,
+  onPlayChapter,
   onPlayDaily,
   onToggleSound,
   onToggleReducedMotion,
 }) => {
-  const [modal, setModal] = useState<'none' | 'controls' | 'leaderboard' | 'stats'>('none');
+  const [modal, setModal] = useState<'none' | 'chapters' | 'controls' | 'leaderboard' | 'stats'>(
+    'none'
+  );
+
+  const unlockedChapters: ChapterId[] = playerStats?.unlockedChapters ?? ['ch01'];
+  const latestChapter: ChapterId = unlockedChapters[unlockedChapters.length - 1] ?? 'ch01';
+  const latestNumber = latestChapter.replace('ch', '');
 
   return (
     <div className="fixed inset-0 z-20 flex items-center justify-center bg-gradient-to-b from-slate-950/75 via-slate-950/55 to-slate-950/85 backdrop-blur-[2px] p-4">
@@ -43,10 +50,21 @@ export const MainMenu: React.FC<Props> = ({
         <div className="flex flex-col gap-2.5">
           <button
             type="button"
-            onClick={onPlayStandard}
+            onClick={() => onPlayChapter(latestChapter)}
             className="w-full py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold tracking-wider text-sm cursor-pointer transition shadow-[0_0_20px_rgba(0,240,255,0.28)]"
           >
-            PLAY CHRONO CITY
+            PLAY CHAPTER {latestNumber}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setModal('chapters')}
+            className="w-full py-2.5 px-4 rounded-xl border border-cyan-400/40 bg-slate-800/80 hover:bg-slate-800 text-cyan-100 font-semibold text-sm cursor-pointer transition flex items-center justify-between"
+          >
+            <span>SELECT CHAPTER</span>
+            <span className="text-[11px] font-mono text-cyan-300">
+              {unlockedChapters.length} / 4 UNLOCKED
+            </span>
           </button>
 
           <button
@@ -185,6 +203,18 @@ export const MainMenu: React.FC<Props> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {modal === 'chapters' && (
+        <ChapterSelectModal
+          unlockedChapters={unlockedChapters}
+          chapterProgress={playerStats?.chapterProgress ?? null}
+          onSelectChapter={(chId) => {
+            setModal('none');
+            onPlayChapter(chId);
+          }}
+          onClose={() => setModal('none')}
+        />
       )}
 
       {modal === 'leaderboard' && <LeaderboardModal onClose={() => setModal('none')} />}

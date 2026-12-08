@@ -3,12 +3,12 @@ import React, { StrictMode, Suspense, lazy, useCallback, useEffect, useRef, useS
 import { createRoot } from 'react-dom/client';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MainMenu } from './components/MainMenu';
-import { GameHud, PauseModal, VictoryModal } from './components/GameHud';
+import { ChapterIntroModal, GameHud, PauseModal, VictoryModal } from './components/GameHud';
 import { TouchControls } from './components/TouchControls';
 import { soundManager } from './audio/soundManager';
-import { OBJECTIVES } from './game/levelData';
+import { CHAPTERS } from './game/chapters';
 import type { HudSnapshot, JoystickInput } from './ThreeScene';
-import type { GameScreen } from './types';
+import type { ChapterId, GameScreen } from './types';
 import type {
   DailyChallengeResponse,
   PlayerStatsResponse,
@@ -19,26 +19,34 @@ const LazyThreeScene = lazy(() =>
   import('./ThreeScene').then((mod) => ({ default: mod.ThreeScene }))
 );
 
-const INITIAL_HUD: HudSnapshot = {
-  loopPhase: 'idle',
-  recordElapsed: 0,
-  maxRecordSec: 18,
-  hasEcho: false,
-  echoRemainingSec: 0,
-  objective: OBJECTIVES[0]!,
-  activePlatesCount: 0,
-  gate1Open: false,
-  bridge1Active: false,
-  gate2Open: false,
-  elapsedMs: 0,
-  echoCount: 0,
-  projectedScore: 10000,
+const CHAPTER_ORDER: ChapterId[] = ['ch01', 'ch02', 'ch03', 'ch04'];
+
+const makeInitialHud = (chapterId: ChapterId): HudSnapshot => {
+  const level = CHAPTERS[chapterId];
+  return {
+    loopPhase: 'idle',
+    recordElapsed: 0,
+    maxRecordSec: 18,
+    hasEcho: false,
+    activeEchoCount: 0,
+    maxEchoes: level.maxEchoes,
+    echoRemainingSec: 0,
+    objective: level.objectives[0]!,
+    activePlatesCount: 0,
+    gate1Open: false,
+    bridge1Active: false,
+    gate2Open: false,
+    elapsedMs: 0,
+    echoCount: 0,
+    projectedScore: 10000,
+  };
 };
 
 const createRunToken = (): string =>
   `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 export const App: React.FC = () => {
+  const [chapterId, setChapterId] = useState<ChapterId>('ch01');
   const [screen, setScreen] = useState<GameScreen>('menu');
   const [isDaily, setIsDaily] = useState(false);
   const [runId, setRunId] = useState(1);
@@ -47,7 +55,7 @@ export const App: React.FC = () => {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [reducedMotion, setReducedMotion] = useState(false);
 
-  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [hud, setHud] = useState<HudSnapshot>(() => makeInitialHud('ch01'));
   const [winStats, setWinStats] = useState<{ elapsedMs: number; echoCount: number } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitResult, setSubmitResult] = useState<ScoreSubmissionResponse | null>(null);
@@ -117,8 +125,9 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const startGame = (dailyMode: boolean) => {
+  const launchChapter = (targetChapter: ChapterId, dailyMode: boolean) => {
     soundManager.playUiClick();
+    setChapterId(targetChapter);
     setIsDaily(dailyMode);
     setAttempts(1);
     runTokenRef.current = createRunToken();
@@ -126,8 +135,8 @@ export const App: React.FC = () => {
     setWinStats(null);
     setSubmitResult(null);
     setSubmitError(null);
-    setHud(INITIAL_HUD);
-    setScreen('playing');
+    setHud(makeInitialHud(targetChapter));
+    setScreen('intro');
   };
 
   const restartLevel = () => {
@@ -138,7 +147,7 @@ export const App: React.FC = () => {
     setWinStats(null);
     setSubmitResult(null);
     setSubmitError(null);
-    setHud(INITIAL_HUD);
+    setHud(makeInitialHud(chapterId));
     setScreen('playing');
   };
 
@@ -158,6 +167,7 @@ export const App: React.FC = () => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               runId: runTokenRef.current,
+              chapterId,
               timeMs: Math.max(3000, elapsedMs),
               attempts,
               echoCount,
@@ -183,8 +193,16 @@ export const App: React.FC = () => {
 
       void submit();
     },
-    [attempts, dailyChallenge, isDaily, loadBackendMeta]
+    [attempts, chapterId, dailyChallenge, isDaily, loadBackendMeta]
   );
+
+  const nextIdx = CHAPTER_ORDER.indexOf(chapterId) + 1;
+  const candidateNext = nextIdx < CHAPTER_ORDER.length ? CHAPTER_ORDER[nextIdx] : null;
+  const unlockedSet = new Set(
+    submitResult?.unlockedChapters ?? playerStats?.unlockedChapters ?? ['ch01']
+  );
+  const nextChapterId =
+    candidateNext && unlockedSet.has(candidateNext) ? candidateNext : null;
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#050a18] select-none">
@@ -193,12 +211,13 @@ export const App: React.FC = () => {
           <div className="flex flex-col items-center justify-center w-full h-full bg-[#050a18] text-cyan-300">
             <div className="h-10 w-10 rounded-full border-2 border-cyan-400 border-t-transparent animate-spin mb-3" />
             <div className="text-xs font-bold tracking-widest uppercase">
-              Initializing Chrono City...
+              Initializing {CHAPTERS[chapterId].title}...
             </div>
           </div>
         }
       >
         <LazyThreeScene
+          chapterId={chapterId}
           screen={screen}
           reducedMotion={reducedMotion}
           runId={runId}
@@ -217,16 +236,32 @@ export const App: React.FC = () => {
           playerStats={playerStats}
           soundEnabled={soundEnabled}
           reducedMotion={reducedMotion}
-          onPlayStandard={() => startGame(false)}
-          onPlayDaily={() => startGame(true)}
+          onPlayChapter={(id) => launchChapter(id, false)}
+          onPlayDaily={() => launchChapter('ch01', true)}
           onToggleSound={() => setSoundEnabled((s) => !s)}
           onToggleReducedMotion={() => setReducedMotion((r) => !r)}
+        />
+      )}
+
+      {screen === 'intro' && (
+        <ChapterIntroModal
+          chapterId={chapterId}
+          isDaily={isDaily}
+          onBegin={() => {
+            soundManager.playUiClick();
+            setScreen('playing');
+          }}
+          onBack={() => {
+            soundManager.playUiClick();
+            setScreen('menu');
+          }}
         />
       )}
 
       {screen === 'playing' && (
         <>
           <GameHud
+            chapterId={chapterId}
             hud={hud}
             isDaily={isDaily}
             soundEnabled={soundEnabled}
@@ -267,6 +302,7 @@ export const App: React.FC = () => {
 
       {screen === 'won' && winStats && (
         <VictoryModal
+          chapterId={chapterId}
           elapsedMs={winStats.elapsedMs}
           echoCount={winStats.echoCount}
           attempts={attempts}
@@ -274,6 +310,8 @@ export const App: React.FC = () => {
           submitting={submitting}
           submitResult={submitResult}
           submitError={submitError}
+          nextChapterId={nextChapterId}
+          onContinueNext={(nextId) => launchChapter(nextId, false)}
           onReplay={restartLevel}
           onMainMenu={() => {
             soundManager.playUiClick();
